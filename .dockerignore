@@ -1,0 +1,10 @@
+**
+!server.js
+!api.js
+!app.js
+!theme.css
+!*.html
+!assets/
+!assets/**
+!images/
+!images/**

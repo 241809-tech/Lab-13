@@ -1,0 +1,159 @@
+name: Orbit Supply CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orbit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/241809-tech/lab-13
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate application and deployment files
+        run: |
+          node --check app.js
+          node --check api.js
+          node --check server.js
+          bash -n scripts/deploy.sh
+          docker compose config --quiet
+      - name: Test Axios and SQLite
+        run: npm test
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest_ref: ${{ steps.publish.outputs.digest_ref }}
+    env:
+      STORE_IMAGE: ghcr.io/241809-tech/lab-13:${{ github.sha }}
+      SMOKE_EMAIL: ci-${{ github.run_id }}-${{ github.run_attempt }}@example.org
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build versioned Docker image
+        run: |
+          docker build --pull -t "$STORE_IMAGE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Test checkout and persistence in Docker
+        run: |
+          docker compose up -d --no-build --pull never --wait --wait-timeout 90
+          node scripts/smoke.mjs
+          docker compose up -d --force-recreate --no-build --pull never --wait --wait-timeout 90
+          node scripts/smoke.mjs --verify-restart
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --tail 60
+      - name: Clean up isolated test database
+        if: always()
+        run: docker compose down -v
+      - name: Publish tested image to GitHub Container Registry
+        id: publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$STORE_IMAGE"
+          ref=$(docker image inspect "$STORE_IMAGE" --format '{{index .RepoDigests 0}}')
+          [[ "$ref" == "$IMAGE@sha256:"* ]]
+          echo "digest_ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Published $ref" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      packages: read
+    environment: staging
+    env:
+      STORE_IMAGE: ${{ needs.image.outputs.digest_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Deploy published image by digest on fresh runner
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash scripts/deploy.sh
+          docker compose ps
+      - name: Verify deployed storefront and order flow
+        run: node scripts/smoke.mjs
+      - name: Clean up temporary staging deployment
+        if: always()
+        run: docker compose down -v
+
+  production:
+    needs: [image, staging]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_PRODUCTION == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      STORE_IMAGE: ${{ needs.image.outputs.digest_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Roll out verified image on persistent Docker host
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$HOST_KEYS" > ~/.ssh/known_hosts
+          [[ "$TARGET" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*@[a-zA-Z0-9.-]+$ ]]
+          [[ "$STORE_IMAGE" =~ ^ghcr.io/241809-tech/lab-13@sha256:[0-9a-f]{64}$ ]]
+          ssh -o StrictHostKeyChecking=yes "$TARGET" 'mkdir -p ~/orbit-supply'
+          scp -o StrictHostKeyChecking=yes compose.yaml scripts/deploy.sh "$TARGET:orbit-supply/"
+          echo "$GH_TOKEN" | ssh -o StrictHostKeyChecking=yes "$TARGET" "
+            set -eu
+            cd ~/orbit-supply
+            export DOCKER_CONFIG=\$(mktemp -d)
+            trap 'rm -rf -- \"\$DOCKER_CONFIG\"' EXIT
+            docker login ghcr.io -u '$GITHUB_ACTOR' --password-stdin
+            STORE_IMAGE='$STORE_IMAGE' bash deploy.sh
+          "

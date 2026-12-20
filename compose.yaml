@@ -1,0 +1,17 @@
+name: orbit-supply
+services:
+  store:
+    image: ${STORE_IMAGE:-orbit-supply:local}
+    build: .
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:${STORE_PORT:-3000}:3000"
+    volumes:
+      - store-data:/app/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  store-data:

@@ -1,0 +1,13 @@
+{
+  "name": "orbit-supply-lab-13",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Orbit Supply storefront with Axios and a SQLite REST API",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test --test-isolation=none test/store.test.js test/axios.test.js"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
