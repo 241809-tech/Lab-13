@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${STORE_IMAGE:?Pass a registry image pinned by digest}"
-[[ "$STORE_IMAGE" =~ ^ghcr.io/241809-tech/lab-13@sha256:[0-9a-f]{64}$ ]] || exit 2
+: "${STORE_IMAGE:?Pass a locally loaded commit-tagged image}"
+[[ "$STORE_IMAGE" =~ ^orbit-supply:[0-9a-f]{40}$ ]] || exit 2
 docker compose config --quiet
-docker pull "$STORE_IMAGE"
+docker image inspect "$STORE_IMAGE" >/dev/null
 previous=$(docker compose ps -q store)
 if [[ -n "$previous" ]]; then
   previous=$(docker inspect --format '{{.Config.Image}}' "$previous")

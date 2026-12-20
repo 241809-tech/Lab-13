@@ -34,11 +34,22 @@ The last command stops the service and keeps the database. The container runs as
 | --- | --- | --- |
 | Test | Pull request, push to main or manual run | Check syntax, Compose configuration, Axios integration and SQLite operations |
 | Image | Tests pass | Build the Docker image, complete a checkout and verify the same order after replacing the container |
-| Publish | Successful main build | Push the tested commit tag to GitHub Container Registry and record its immutable digest |
-| Staging | Image published | Pull the digest on a clean runner, deploy with Compose, test the running store and remove the temporary environment |
+| Publish | Successful main build | Save the tested image with its commit tag, generate a SHA-256 checksum and publish the archive as an Actions artifact |
+| Staging | Image published | Verify and load the archive on a clean runner, deploy with Compose, test the running store and remove the temporary environment |
 | Production | Staging passes and deployment is enabled | Update the persistent Docker host and restore the previous image if health checks fail |
 
-The workflow uses GitHub's built-in token. The image path is `ghcr.io/241809-tech/lab-13`. The image tag is the full Git commit SHA. For a local deployment of a published build, sign in to GHCR if the package is private, set `STORE_IMAGE` to the digest reference from the workflow summary, then run `docker compose up -d --no-build --pull always --wait`.
+### Run the published Docker image
+
+Open a successful [main workflow run](https://github.com/241809-tech/Lab-13/actions/workflows/ci-cd.yml). Download the **orbit-supply** artifact and unzip it into the repository root. The image archive and checksum are retained for 30 days. A manual main run produces a fresh download. In Bash, run the following commands from the matching commit.
+
+```sh
+sha256sum -c SHA256SUMS
+docker image load -i orbit-supply.tar.gz
+export STORE_IMAGE="orbit-supply:$(git rev-parse HEAD)"
+docker compose up -d --no-build --pull never --wait
+```
+
+The commit tag identifies the build. The staging and production jobs both verify the archive before loading the image. Neither job rebuilds the application.
 
 ## Persistent deployment configuration
 
